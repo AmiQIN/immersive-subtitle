@@ -7696,6 +7696,66 @@ def build_settings(owner, embedded=False):
     hint.setStyleSheet("color:#8C8781;font-size:11px;")
     root.addWidget(hint)
 
+    # 麦克风：说中文出英文那一路用的输入设备。选一次就固定，只有用户再改才会换。
+    mrow = QHBoxLayout()
+    mrow.addWidget(QLabel("麦克风"))
+    mic_box = QComboBox()
+    btn_mic_ref = QPushButton("刷新")
+    btn_mic_ref.setCursor(Qt.PointingHandCursor)
+    btn_mic_ref.setFixedHeight(24)
+    btn_mic_ref.setToolTip("插拔耳机 / 换麦之后点一下，重新枚举输入设备")
+    mrow.addWidget(mic_box, 1)
+    mrow.addWidget(btn_mic_ref)
+    root.addLayout(mrow)
+
+    def _fill_mic_box():
+        keep = str(cfg.get("mic_device") or "")
+        mic_box.blockSignals(True)
+        mic_box.clear()
+        for disp, dev in owner.list_mics():
+            mic_box.addItem(disp, dev)
+        if keep and not any(mic_box.itemData(i) == keep for i in range(mic_box.count())):
+            mic_box.addItem("%s（当前不在设备列表里）" % keep, keep)
+        idx = next((i for i in range(mic_box.count()) if mic_box.itemData(i) == keep), 0)
+        mic_box.setCurrentIndex(idx)
+        mic_box.blockSignals(False)
+
+    def _apply_mic_now():
+        dev = str(mic_box.currentData() or "")
+        old = str(cfg.get("mic_device") or "")
+        cfg["mic_device"] = dev
+        if dev == old:
+            return
+        try:
+            save_config(cfg)
+        except Exception:
+            pass
+        log("麦克风选择：%s" % (dev or "系统默认麦克风"))
+        # 双向语音若正在跑，后台把麦克风线程按新设备重启一次；不弹窗、不阻塞界面
+        if getattr(owner, "mic_assist", None) and getattr(owner.mic_assist, "running", False):
+            def work():
+                try:
+                    owner.stop_mic()
+                    time.sleep(0.15)
+                    owner.start_mic()
+                    log("麦克风已按新选择重启")
+                except Exception as e:
+                    log("麦克风切换失败：" + repr(e))
+            threading.Thread(target=work, daemon=True).start()
+
+    try:
+        _fill_mic_box()
+    except Exception as e:
+        log("列麦克风失败：" + repr(e))
+    btn_mic_ref.clicked.connect(lambda: _fill_mic_box())
+    mic_box.currentIndexChanged.connect(lambda _i: _apply_mic_now())
+
+    mic_hint = QLabel("选一次就固定：之后一直用这一只，只有你自己再改才会换。"
+                      "拔掉时临时退回系统默认，设置里仍然记着原来那只，插回来照旧用。")
+    mic_hint.setStyleSheet("color:#8C8781;font-size:11px;")
+    mic_hint.setWordWrap(True)
+    root.addWidget(mic_hint)
+
     head("用什么语言")
     row = QHBoxLayout()
     row.addWidget(QLabel("源语言"))
@@ -8423,6 +8483,10 @@ def build_settings(owner, embedded=False):
             except Exception as e:
                 log("保存快捷键后重注册失败：" + repr(e))
         cfg["loopback_device"] = dev_box.currentText()
+        try:
+            cfg["mic_device"] = str(mic_box.currentData() or "")
+        except Exception:
+            pass
         cfg["ui_font_size"] = int(size.value())
         try:
             owner.main.apply_ui_font()
@@ -8852,14 +8916,43 @@ class MicAssist(threading.Thread):
         import numpy as np
         try:
             import soundcard
-            name = (self.cfg.get("mic_device") or "").strip()
-            mic = soundcard.get_microphone(name) if name else soundcard.default_microphone()
         except Exception as e:
-            log("麦克风打不开：" + repr(e))
-            self.on_state("error", "麦克风打不开：" + str(e))
+            log("麦克风打不开：缺 soundcard（%r）" % (e,))
+            self.on_state("error", "麦克风打不开：缺 soundcard 依赖")
             return
-        log("双向语音已开：%s（说中文 → 出英文）" % getattr(mic, "name", "默认麦克风"))
-        self.on_state("listening", "麦克风已开 · 说中文出英文")
+        # 用户选过哪只就一直用哪只；只有它真的不在/打不开才临时退回系统默认，
+        # cfg 里的选择保持不动，设备插回来还是同一只。
+        want = (self.cfg.get("mic_device") or "").strip()
+        mic = None
+        if want:
+            try:
+                names = [str(m.name) for m in soundcard.all_microphones(include_loopback=False)]
+                if want in names:
+                    mic = soundcard.get_microphone(want)
+                else:
+                    log("所选麦克风当前不在设备列表：%s（临时退回系统默认）" % want)
+            except Exception as e:
+                log("列举麦克风失败：%r" % (e,))
+            if mic is None:
+                try:
+                    mic = soundcard.get_microphone(want)
+                except Exception as e:
+                    log("所选麦克风打不开：%r（临时退回系统默认）" % (e,))
+        if mic is None:
+            try:
+                mic = soundcard.default_microphone()
+            except Exception as e:
+                log("麦克风打不开：" + repr(e))
+                self.on_state("error", "麦克风打不开：" + str(e))
+                return
+        dev = str(getattr(mic, "name", "") or "系统默认")
+        log("双向语音已开：%s%s（说中文 → 出英文）" % (
+            dev, "" if (not want or want == str(getattr(mic, "name", ""))) else
+            "｜所选 %s 不可用，临时退回默认" % want))
+        _short = dev if len(dev) <= 16 else dev[:14] + "…"
+        _fb = bool(want) and want != str(getattr(mic, "name", ""))
+        self.on_state("listening", "麦克风已开 · %s%s · 说中文出英文" % (
+            _short, "（所选不可用，临时退回）" if _fb else ""))
         try:
             with mic.recorder(samplerate=self.SR, channels=1) as rec:
                 buf = None
@@ -11359,7 +11452,12 @@ class MainWindow:
             self.bar_model.setText("模型：ASR %s ｜ 翻译 %s" % (
                 c.get("whisper_model") or "small",
                 "在线" if c.get("engine") == "online" else lang_name(tl)))
-            self.bar_audio.setText("音频：%s" % dev)
+            _mic = str(c.get("mic_device") or "")
+            if c.get("mic_assist"):
+                self.bar_audio.setText("音频：%s ｜ 麦克风：%s" % (
+                    dev, _mic if len(_mic) <= 14 else _mic[:12] + "…" if _mic else "系统默认"))
+            else:
+                self.bar_audio.setText("音频：%s" % dev)
 
     def _drain(self):
         q = self.owner.rec_q
@@ -15153,6 +15251,33 @@ class App:
         except Exception as e:
             log("列设备失败：" + repr(e))
             return []
+
+    def list_mics(self):
+        """真实麦克风（不含 Loopback），第一项是系统默认。返回 [(显示名, 设备名)]。"""
+        out = []
+        try:
+            import soundcard
+            try:
+                out.append(("系统默认麦克风（跟随系统 · %s）"
+                            % str(soundcard.default_microphone().name), ""))
+            except Exception:
+                out.append(("系统默认麦克风（跟随系统）", ""))
+            for m in soundcard.all_microphones(include_loopback=False):
+                n = str(m.name)
+                if not n or "Loopback" in n:
+                    continue
+                out.append((n, n))
+        except Exception as e:
+            log("列麦克风失败：" + repr(e))
+            if not out:
+                out.append(("系统默认麦克风（跟随系统）", ""))
+        seen, uniq = set(), []
+        for disp, dev in out:
+            if dev in seen:
+                continue
+            seen.add(dev)
+            uniq.append((disp, dev))
+        return uniq
 
     def quit(self):
         try:
