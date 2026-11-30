@@ -196,7 +196,8 @@ DEFAULT_CONFIG = {
     "overlay_idle_hide": True,    # 长时间没有新字幕就收成单行状态条，不完全消失
     "overlay_idle_sec": 15,       # 多久算「长时间」，秒
     "overlay_idle_hide": 8,       # 多久没有新句就把上一句淡出（秒）
-    "opacity": 0.9,
+    "opacity": 0.70,              # 卡片底色不透明度：浅色皮肤 0.9 像一块实心白板
+    "opacity_v2": True,           # 标记已迁到 0.70；老配置里没这个键就一次性下调
     "window": {"x": 400, "y": 840, "w": 1000, "h": 120},
     "loopback_device": "",
     "sensitivity": 0.006,
@@ -2607,6 +2608,22 @@ def load_config():
             log("快捷键已迁移到低冲突默认方案（F5~F10 不再默认占用）")
     except Exception as e:
         log("迁移快捷键失败：" + repr(e))
+    # 字幕底色不透明度：旧默认 0.9 在浅色皮肤上就是一块实心白板，看着太闷。
+    # 只迁移「文件里从没写过 opacity_v2、且值还是老默认 0.9（或没写过）」的配置；
+    # 用户自己调过（≠0.9）或者已经迁移过的，一律不碰。
+    try:
+        if not raw.get("opacity_v2"):
+            try:
+                old_a = float(raw.get("opacity", 0.9))
+            except Exception:
+                old_a = 0.9
+            if "opacity" not in raw or abs(old_a - 0.9) < 0.005:
+                cfg["opacity"] = 0.70
+                log("字幕底色不透明度默认值已下调：0.9 → 0.70")
+            cfg["opacity_v2"] = True
+            save_config(cfg)
+    except Exception as e:
+        log("迁移字幕不透明度失败：" + repr(e))
     try:
         set_langs(cfg)          # 写入记录前，先把当前语种对定下来
     except Exception:
@@ -4167,7 +4184,10 @@ class Overlay:
         except Exception:
             _sw = 1600
         _dw = int(min(1200, max(640, _sw * 0.76)))
-        self.win.resize(int(win.get("w") or _dw), int(win.get("h") or self._dialog_h()))
+        _ih = int(win.get("h") or self._dialog_h())
+        if str(cfg.get("overlay_style") or "dialog") == "dialog":
+            _ih = self._dialog_h()      # 高度只认字号 / 高度滑块，不吃旧窗口高度
+        self.win.resize(int(win.get("w") or _dw), _ih)
         self.win.move(int(win.get("x") or 400), int(win.get("y") or 820))
         self.win.setWindowTitle("Oversub 沉浸字幕")
 
@@ -6093,6 +6113,13 @@ class Overlay:
             log("保存字幕位置失败：" + repr(e))
 
     def show(self):
+        # 每次显示都按配置重刷一遍底色和文字色：不管是开机、从托盘唤醒，
+        # 还是第二实例把窗口叫出来，都不会出现「又变回默认深色」。
+        try:
+            self._glass()
+            self._apply_skin()
+        except Exception as e:
+            log("显示前重刷皮肤失败：" + repr(e))
         self.win.show()
         self.apply_position()
         self.win.raise_()
@@ -6551,7 +6578,9 @@ class Overlay:
             fs = int(self.cfg.get("font_size") or 20)
         except Exception:
             fs = 20
-        return max(190, min(320, int(fs * 1.5 * 2) + 150))
+        # 两行正文 + 上下内边距 + 底部状态行，再留一点呼吸位。
+        # 以前 +150 的余量太大，38 号字会撑出 264px 的空框，看着“怎么又变大了”。
+        return max(160, min(300, int(fs * 1.55 * 2) + 76))
 
     def _fixed_geometry(self):
         """对话框模式下锁定的宽高：优先用户拖拽保存的尺寸，否则按默认档位。
@@ -6572,9 +6601,9 @@ class Overlay:
         if getattr(self, "_compact", False):
             # 没有字幕内容：只保留一条操作条的高度
             return w, self._compact_h()
-        if h < 160:
-            h = self._dialog_h()
-        return w, h
+        # 对话框高度只认「高度滑块」/ 按字号自动算，不再吃 window.h。
+        # 旧配置里存着 300+ 的窗口高度，会把调小的滑块整个吞掉，看着永远那么大。
+        return w, self._dialog_h()
 
     def _compact_h(self):
         """收成一条时的高度：按钮行高 + 卡片内边距 + 投影余量。"""
@@ -6635,6 +6664,9 @@ class Overlay:
             self.dst_label.setAlignment(al)
             self.status.setStyleSheet("color:%s;" % sk["hist"])
             self.dot.setStyleSheet("color:%s;font-size:9px;" % sk["sub"])
+            # 主字幕颜色也必须在这里落地：以前只靠 set_speaker() 顺手设一次，
+            # 少了它，浅色皮肤的正文会一直停在构造时的白色（看着就是“回了默认皮肤”）。
+            self.set_speaker(getattr(self, "_cur_spk", ""))
             # 复选框 / 音色标签跟着皮肤明暗走，避免浅底上浅字、深底上深字
             if hasattr(self, "chk_auto"):
                 self.chk_auto.setStyleSheet(
@@ -6919,7 +6951,7 @@ class Overlay:
         try:
             a = float(self.cfg.get("opacity") if value is None else value)
         except Exception:
-            a = 0.9
+            a = 0.70
         a = max(0.15, min(1.0, a))
         bg = int(round(a * 255))
         line = int(round(min(1.0, a + 0.1) * 255))          # 描边比底色稍微实一点，淡的时候还看得出边界
@@ -6988,6 +7020,13 @@ class Overlay:
         self._glass(value)
 
     def update_look(self):
+        try:
+            _k, _sk = skin_of(self.cfg)
+            if getattr(self, "_skin_logged", None) != _k:
+                self._skin_logged = _k
+                log("应用字幕皮肤：%s（%s）" % (_sk.get("name") or _k, _k))
+        except Exception:
+            pass
         self._glass()
         self._apply_skin()
         self.src_label.setVisible(bool(self.cfg.get("show_source"))
@@ -7092,7 +7131,8 @@ def build_settings(owner, embedded=False):
     alpha = QDoubleSpinBox()
     alpha.setRange(0.15, 1.0)
     alpha.setSingleStep(0.02)
-    alpha.setValue(float(cfg.get("opacity") or 0.9))
+    alpha.setValue(float(cfg.get("opacity") or 0.70))
+    alpha.setToolTip("1.00 最实、0.15 最透；只改卡片底色，文字始终不透明")
     # 拖动/改数就立刻作用到字幕条上，不用等保存；文字始终不透明
     alpha.valueChanged.connect(lambda v: owner.overlay.preview_opacity(float(v)))
     size.valueChanged.connect(lambda v: _preview_font(int(v)))
@@ -11319,7 +11359,7 @@ class MainWindow:
         tl = str(self.cfg.get("target_lang") or "en")
         return {
             "font_size": int(self.cfg.get("font_size") or 22),
-            "opacity": float(self.cfg.get("opacity") or 0.9),
+            "opacity": float(self.cfg.get("opacity") or 0.70),
             "whisper_model": str(self.cfg.get("whisper_model") or "small"),
             "tts_rate": float((self.cfg.get("tts_rates") or {}).get(
                 tl, self.cfg.get("read_rate") or 0)),
