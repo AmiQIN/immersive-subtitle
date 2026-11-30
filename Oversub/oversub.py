@@ -196,7 +196,8 @@ DEFAULT_CONFIG = {
     "overlay_idle_hide": True,    # 长时间没有新字幕就收成单行状态条，不完全消失
     "overlay_idle_sec": 15,       # 多久算「长时间」，秒
     "overlay_idle_hide": 8,       # 多久没有新句就把上一句淡出（秒）
-    "opacity": 0.70,              # 卡片底色不透明度：浅色皮肤 0.9 像一块实心白板
+    "opacity": 0.70,              # 卡片底色不透明度：0.00 全透明 / 1.00 最实
+    "text_opacity": 1.0,          # 字幕文字不透明度：单独调，最低 0.30，永远看得见
     "opacity_v2": True,           # 标记已迁到 0.70；老配置里没这个键就一次性下调
     "window": {"x": 400, "y": 840, "w": 1000, "h": 120},
     "loopback_device": "",
@@ -6674,8 +6675,33 @@ class Overlay:
             if hasattr(self, "tts_voice"):
                 self.tts_voice.setStyleSheet(
                     "color:%s;" % ("#5A564F" if light else "#B6B1A8"))
+            self._apply_text_opacity()
         except Exception:
             pass
+
+    def _apply_text_opacity(self):
+        """文字单独一层不透明度：只作用于字幕文字，不碰卡片底色和按钮。
+        最低 0.30，避免用户把文字也拉到看不见；默认 1.00 完全不透明。"""
+        try:
+            from PySide6.QtWidgets import QGraphicsOpacityEffect
+            op = float(self.cfg.get("text_opacity") if self.cfg.get("text_opacity") is not None else 1.0)
+        except Exception:
+            op = 1.0
+        op = max(0.30, min(1.0, op))
+        for w in (getattr(self, "src_label", None), getattr(self, "dst_label", None),
+                  getattr(self, "spk_label", None), getattr(self, "status", None),
+                  getattr(self, "hist_box", None)):
+            if w is None:
+                continue
+            try:
+                if op >= 0.999:
+                    w.setGraphicsEffect(None)
+                else:
+                    eff = QGraphicsOpacityEffect(w)
+                    eff.setOpacity(op)
+                    w.setGraphicsEffect(eff)
+            except Exception:
+                pass
 
     def _has_text(self):
         """当前句有没有内容：有就展开成对话框高度，没有就收成状态栏。"""
@@ -6720,10 +6746,8 @@ class Overlay:
             # 不再整条消失：收成单行状态条（和刚启动时一样大），位置和三个按钮都还在，
             # 既不完全挡视野，也不会让人以为程序没在跑。
             self.set_compact(True)
-            try:
-                self.win.setWindowOpacity(0.78)     # 静默态再淡一档
-            except Exception:
-                pass
+            # 不再调 setWindowOpacity：那是整窗（连文字一起）压暗，会把文字弄得看不清。
+            # 底色透明度只由卡片自己控制，文字保持 _apply_text_opacity 的单独值。
             log("闲置 %.0f 秒没有新字幕，字幕条收成单行（历史一并清空）" % limit)
         except Exception as e:
             log("闲置收合失败：" + repr(e))
@@ -6947,27 +6971,16 @@ class Overlay:
 
     def _glass(self, value=None):
         """只有卡片底色带透明度；文字、按钮字、色条全都保持不透明，拖到多淡文字都清晰。
-        底色 / 描边 / 圆角由 overlay_skin 决定：换皮肤只换外观，不动任何流水线逻辑。"""
+        底色 / 圆角由 overlay_skin 决定；边框统一去掉，不再画任何颜色的描边。"""
         try:
             a = float(self.cfg.get("opacity") if value is None else value)
         except Exception:
             a = 0.70
-        a = max(0.15, min(1.0, a))
+        a = max(0.0, min(1.0, a))
         bg = int(round(a * 255))
-        line = int(round(min(1.0, a + 0.1) * 255))          # 描边比底色稍微实一点，淡的时候还看得出边界
         _key, skin = skin_of(self.cfg)
-        edge_alpha = skin.get("edge_alpha")
-        if edge_alpha is None:
-            edge_alpha = line
-        if getattr(self, "_interactive", False):
-            # 交互模式：整圈描边换成低饱和的淡绿，提示"这层现在能点"
-            edge = "border:1px solid rgba(150,196,170,120);"
-        elif skin.get("edge") is None or edge_alpha <= 0:
-            edge = "border:none;"
-        else:
-            e = skin["edge"]
-            edge = "border:1px solid rgba(%d,%d,%d,%d);" % (
-                e[0], e[1], e[2], min(255, int(edge_alpha)))
+        # 用户明确不要边框：所有皮肤统一 border:none，皮肤表里的 edge / edge_alpha 只留作旧配置兼容
+        edge = "border:none;"
         if skin.get("img"):
             # 自定义图片皮肤：图已压暗并切好圆角，直接铺满整条；不再叠描边和底色
             background = 'border-image:url("%s") 0 0 0 0 stretch stretch;' % skin["img"]
@@ -7129,12 +7142,17 @@ def build_settings(owner, embedded=False):
     row.addSpacing(18)
     row.addWidget(QLabel("背景不透明度"))
     alpha = QDoubleSpinBox()
-    alpha.setRange(0.15, 1.0)
+    alpha.setRange(0.0, 1.0)
     alpha.setSingleStep(0.02)
-    alpha.setValue(float(cfg.get("opacity") or 0.70))
-    alpha.setToolTip("1.00 最实、0.15 最透；只改卡片底色，文字始终不透明")
-    # 拖动/改数就立刻作用到字幕条上，不用等保存；文字始终不透明
+    alpha.setValue(float(cfg.get("opacity") if cfg.get("opacity") is not None else 0.0))
+    alpha.setToolTip("1.00 最实、0.00 全透明（只剩文字）；只改卡片底色，文字不透明度在首页「文字」滑块单独调")
+    # 拖动/改数就立刻作用到字幕条上，不用等保存；文字不透明度走首页那条独立滑块
     alpha.valueChanged.connect(lambda v: owner.overlay.preview_opacity(float(v)))
+    try:
+        owner._alpha_box = alpha
+        alpha.valueChanged.connect(lambda v: owner.main._sync_bg_slider(float(v)))
+    except Exception:
+        pass
     size.valueChanged.connect(lambda v: _preview_font(int(v)))
     row.addWidget(alpha)
     row.addStretch(1)
@@ -10138,6 +10156,41 @@ class MainWindow:
         look.addStretch(1)
         rv.addLayout(look)
 
+        # ---- 透明度快捷条：底色和文字分开两条滑杆，都在首页 ----
+        look2 = QHBoxLayout()
+        look2.setSpacing(7)
+        _bg0 = max(0, min(100, int(round(float(cfg.get("opacity") if cfg.get("opacity") is not None else 0.0) * 100))))
+        look2.addWidget(QLabel("对话框底色"))
+        self.sld_bg = QSlider(Qt.Horizontal)
+        self.sld_bg.setRange(0, 100)
+        self.sld_bg.setFixedWidth(130)
+        self.sld_bg.setValue(_bg0)
+        self.sld_bg.setToolTip("0% = 完全没有底色，只剩文字；100% = 最实。只改底色，文字不受影响")
+        look2.addWidget(self.sld_bg)
+        self.lbl_bg_pct = QLabel("%d%%" % _bg0)
+        self.lbl_bg_pct.setObjectName("hint")
+        self.lbl_bg_pct.setFixedWidth(38)
+        look2.addWidget(self.lbl_bg_pct)
+        look2.addSpacing(16)
+        _tx0 = max(30, min(100, int(round(float(cfg.get("text_opacity") if cfg.get("text_opacity") is not None else 1.0) * 100))))
+        look2.addWidget(QLabel("文字"))
+        self.sld_txt = QSlider(Qt.Horizontal)
+        self.sld_txt.setRange(30, 100)
+        self.sld_txt.setFixedWidth(130)
+        self.sld_txt.setValue(_tx0)
+        self.sld_txt.setToolTip("文字单独的不透明度：30% 最淡但还看得见，100% 最清楚；不跟底色联动")
+        look2.addWidget(self.sld_txt)
+        self.lbl_txt_pct = QLabel("%d%%" % _tx0)
+        self.lbl_txt_pct.setObjectName("hint")
+        self.lbl_txt_pct.setFixedWidth(38)
+        look2.addWidget(self.lbl_txt_pct)
+        look2.addStretch(1)
+        self.sld_bg.valueChanged.connect(self._on_bg_opacity)
+        self.sld_bg.sliderReleased.connect(lambda: self._save_look_visuals())
+        self.sld_txt.valueChanged.connect(self._on_text_opacity)
+        self.sld_txt.sliderReleased.connect(lambda: self._save_look_visuals())
+        rv.addLayout(look2)
+
         # ---- 历史抽屉默认收起；空出来的位置放最近三句，避免一屏空白 ----
         self.btn_hist_toggle.clicked.connect(self._toggle_hist_drawer)
         self.cap_filler = QFrame()
@@ -12001,6 +12054,56 @@ class MainWindow:
         except Exception as e:
             log("切换捕获失败：" + repr(e))
         self._sync_capture_ui()
+
+    def _on_bg_opacity(self, v):
+        try:
+            pct = max(0, min(100, int(v)))
+            self.lbl_bg_pct.setText("%d%%" % pct)
+            a = pct / 100.0
+            self.cfg["opacity"] = a
+            self.owner.overlay.cfg["opacity"] = a
+            self.owner.overlay._glass()
+            box = getattr(self.owner, "_alpha_box", None)
+            if box is not None:
+                box.blockSignals(True)
+                box.setValue(a)
+                box.blockSignals(False)
+        except Exception as e:
+            log("调对话框底色失败：" + repr(e))
+
+    def _on_text_opacity(self, v):
+        try:
+            pct = max(30, min(100, int(v)))
+            self.lbl_txt_pct.setText("%d%%" % pct)
+            op = pct / 100.0
+            self.cfg["text_opacity"] = op
+            self.owner.overlay.cfg["text_opacity"] = op
+            # 拖动过程中只更新数值，松手再重绘，避免每走一格就重建一次透明效果
+            if not self.sld_txt.isSliderDown():
+                self.owner.overlay._apply_text_opacity()
+        except Exception as e:
+            log("调文字不透明度失败：" + repr(e))
+
+    def _save_look_visuals(self):
+        try:
+            save_config(self.cfg)
+        except Exception as e:
+            log("保存透明度失败：" + repr(e))
+
+    def _sync_bg_slider(self, a):
+        """设置页的底色数字框变了，首页滑块跟着走（不反向触发信号）。"""
+        try:
+            pct = max(0, min(100, int(round(float(a) * 100))))
+            sl = getattr(self, "sld_bg", None)
+            if sl is not None:
+                sl.blockSignals(True)
+                sl.setValue(pct)
+                sl.blockSignals(False)
+            lbl = getattr(self, "lbl_bg_pct", None)
+            if lbl is not None:
+                lbl.setText("%d%%" % pct)
+        except Exception:
+            pass
 
     def _on_skin_chip(self):
         try:
