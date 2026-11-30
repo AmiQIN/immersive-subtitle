@@ -15073,6 +15073,14 @@ class App:
             return
         if not self.paused and bool(self.cfg.get("auto_start_capture", False)):
             self.paused = False
+            if not bool(self.cfg.get("source_on", True)):
+                self.cfg["source_on"] = True
+                try:
+                    self.overlay.cfg["source_on"] = True
+                except Exception:
+                    pass
+                save_config(self.cfg)
+                log("自动开始捕获：外源识别已自动重新打开")
             self.start_capture()
             self.start_mic()
             log("引擎就绪：按设置自动开始捕获")
@@ -15214,15 +15222,28 @@ class App:
             log("捕获切换 → 已暂停")
             return
         self.paused = False
+        # 「开始捕获」是用户明确要听：上次用热键关掉的外源识别在这里自动恢复，
+        # 不能因为一个开关让主按钮变成点了没反应的死键。
+        if not bool(self.cfg.get("source_on", True)):
+            self.cfg["source_on"] = True
+            try:
+                self.overlay.cfg["source_on"] = True
+            except Exception:
+                pass
+            try:
+                save_config(self.cfg)
+            except Exception:
+                pass
+            log("开始捕获：外源识别已自动重新打开")
         if not self.start_capture():
             self.paused = False
             self._apply_capture_state()
             try:
-                self.overlay.set_status("未开始 · 外源识别已关", "warn")
-                self.main.set_status("外源音频识别已关：到设置「听声音」里打开它", "warn")
+                self.overlay.set_status("未开始 · 采集没起来", "warn")
+                self.main.set_status("采集没起来：检查音频设备后重试", "warn")
             except Exception:
                 pass
-            log("捕获切换 → 未开始（外源识别已关，没有启动）")
+            log("捕获切换 → 未开始（采集没起来）")
             return
         log("捕获切换 → " + ("已恢复" if paused else "开始捕获"))
 
