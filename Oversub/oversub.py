@@ -7341,29 +7341,14 @@ def build_settings(owner, embedded=False):
             pass
     gap_spin.valueChanged.connect(lambda v: _preview_gap(int(v)))
 
-    row3d = QHBoxLayout()
-    row3d.addWidget(QLabel("字幕皮肤"))
-    skin_box = QComboBox()
-    for _k, _v in OVERLAY_SKINS.items():
-        skin_box.addItem(_v.get("name") or _k, _k)
-    _cur_sk = str(cfg.get("overlay_skin") or "dialog_dark")
-    for i in range(skin_box.count()):
-        if skin_box.itemData(i) == _cur_sk:
-            skin_box.setCurrentIndex(i)
-    skin_box.setToolTip("只换外观：底色 / 描边 / 圆角 / 文字颜色与对齐；"
-                        "采集、翻译、历史行数这些逻辑都不受影响")
-    row3d.addWidget(skin_box, 1)
-    root.addLayout(row3d)
-
-    skin_hint = QLabel("只改字幕条的外观，不动采集和翻译。软件本身的配色在下面「软件皮肤」里。"
-                       "选「自定义颜色」时可以自己点颜色。")
+    skin_hint = QLabel("字幕对话框的皮肤在首页「对话框皮肤」下拉里换；这里只调高度和自定义配色。")
     skin_hint.setStyleSheet("color:#8C8781;font-size:11px;")
     skin_hint.setWordWrap(True)
     root.addWidget(skin_hint)
 
     # 「自定义颜色」那一套：底色 / 主字幕 / 副字幕，点按钮弹拾色器，即时生效
     cc_row = QHBoxLayout()
-    cc_lab = QLabel("自定义颜色")
+    cc_lab = QLabel("自定义配色（点任一色会自动切到「自定义颜色」皮肤）")
     cc_row.addWidget(cc_lab)
 
     def _cc_paint(b, color):
@@ -7376,8 +7361,22 @@ def build_settings(owner, embedded=False):
 
     def _cc_apply(key, color):
         cfg[key] = color
+        # 改配色就等于选了「自定义颜色」皮肤：设置页没有皮肤下拉了，这里自己切过去，
+        # 并把首页那个下拉的选中项同步过来，两边不会各说各的。
+        cfg["overlay_skin"] = "custom_color"
         try:
             owner.overlay.cfg[key] = color
+            owner.overlay.cfg["overlay_skin"] = "custom_color"
+            try:
+                box = owner.main.ov_skin
+                for i in range(box.count()):
+                    if box.itemData(i) == "custom_color":
+                        box.blockSignals(True)
+                        box.setCurrentIndex(i)
+                        box.blockSignals(False)
+                        break
+            except Exception:
+                pass
             owner.overlay.update_look()
             owner.overlay._render_history()
             owner.overlay._fit_height()
@@ -7410,28 +7409,8 @@ def build_settings(owner, embedded=False):
     cc_row.addStretch(1)
     root.addLayout(cc_row)
 
-    def _cc_enable():
-        on = str(skin_box.currentData() or "") == "custom_color"
-        for w in (cc_lab, b_cc_bg, b_cc_tx, b_cc_su):
-            w.setVisible(on)
-
-    def _preview_skin():
-        k = str(skin_box.currentData() or "dialog_dark")
-        cfg["overlay_skin"] = k
-        try:
-            owner.overlay.cfg["overlay_skin"] = k
-            owner.overlay.update_look()
-            owner.overlay._render_history()
-            owner.overlay._fit_height()
-        except Exception as e:
-            log("切换字幕皮肤失败：" + repr(e))
-        save_config(cfg)
-        try:
-            _cc_enable()
-        except Exception:
-            pass
-    skin_box.currentIndexChanged.connect(lambda _i: _preview_skin())
-    _cc_enable()
+    for w in (cc_lab, b_cc_bg, b_cc_tx, b_cc_su):
+        w.setVisible(True)
 
     # ---------------- 软件皮肤：整窗自定义配色 ----------------
     srow = QHBoxLayout()
@@ -10113,7 +10092,7 @@ class MainWindow:
         # 这些以前只埋在 Lab 里，用户得先知道「实验室」在哪才找得到；挪到首页后不用翻菜单。
         look = QHBoxLayout()
         look.setSpacing(8)
-        look.addWidget(QLabel("字幕皮肤"))
+        look.addWidget(QLabel("对话框皮肤"))
         self.ov_skin = QComboBox()
         for _k, _v in OVERLAY_SKINS.items():
             self.ov_skin.addItem(_v.get("name") or _k, _k)
@@ -10121,8 +10100,9 @@ class MainWindow:
         for _i in range(self.ov_skin.count()):
             if self.ov_skin.itemData(_i) == _cur_sk:
                 self.ov_skin.setCurrentIndex(_i)
-        self.ov_skin.setMinimumWidth(190)
-        self.ov_skin.setToolTip("换字幕框的外观：底色 / 描边 / 圆角 / 文字颜色，立即生效")
+        self.ov_skin.setMinimumWidth(200)
+        self.ov_skin.setToolTip("字幕对话框的皮肤在这里换：底色 / 描边 / 圆角 / 文字颜色，选中立即生效。"
+                                "设置里只调对话框高度和自定义配色，不再重复放一个皮肤下拉。")
         self.ov_skin.currentIndexChanged.connect(self._on_skin_chip)
         look.addWidget(self.ov_skin)
 
