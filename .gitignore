@@ -12,6 +12,8 @@ Oversub/tts_cache/
 Oversub/cache/
 Oversub/plugins/
 Oversub/Oversub.exe
+Oversub/Oversub_旧版*.exe
+Oversub/_internal_旧版*/
 *.spec
 .build/
 
