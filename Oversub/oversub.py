@@ -11444,8 +11444,11 @@ class MainWindow:
             dev = dev[:20] + "…"
         self.chip_dev.setText("设备：%s" % dev)
         try:
-            self.status.setToolTip(" ｜ ".join(w.text() for w in (
-                self.chip_engine, self.chip_asr, self.chip_trans, self.chip_dev)))
+            _tip = [w.text() for w in (
+                self.chip_engine, self.chip_asr, self.chip_trans, self.chip_dev)]
+            if c.get("mic_device"):
+                _tip.append("麦克风：%s" % c["mic_device"])
+            self.status.setToolTip(" ｜ ".join(_tip))
         except Exception:
             pass
         if hasattr(self, "bar_model"):
@@ -11453,11 +11456,8 @@ class MainWindow:
                 c.get("whisper_model") or "small",
                 "在线" if c.get("engine") == "online" else lang_name(tl)))
             _mic = str(c.get("mic_device") or "")
-            if c.get("mic_assist"):
-                self.bar_audio.setText("音频：%s ｜ 麦克风：%s" % (
-                    dev, _mic if len(_mic) <= 14 else _mic[:12] + "…" if _mic else "系统默认"))
-            else:
-                self.bar_audio.setText("音频：%s" % dev)
+            _ms = (_mic if len(_mic) <= 14 else _mic[:12] + "…") or "系统默认"
+            self.bar_audio.setText("音频：%s ｜ 麦克风：%s" % (dev, _ms))
 
     def _drain(self):
         q = self.owner.rec_q
@@ -15033,6 +15033,13 @@ class App:
         self.main.set_status(msg, tone)
         if kind != "ready":
             return
+        # 双向语音辅助和「开始捕获」解耦：设置里开着就随引擎启动，不用等用户点捕获。
+        # 选的麦克风就是这里用的那一路；设备不在时 MicAssist 自己临时退回默认。
+        if bool(self.cfg.get("mic_assist", False)):
+            try:
+                self.start_mic()
+            except Exception as e:
+                log("启动麦克风失败：" + repr(e))
         # 引擎就绪：只有两种情况自动接回采集 ——
         # ① 上一轮重启引擎前本来在收听（换模型 / 切语种后的自动恢复）；
         # ② 用户自己开了「开机自动开始捕获」。
